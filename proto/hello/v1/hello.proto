@@ -1,0 +1,21 @@
+// A .proto file is the "menu" of a gRPC service: it lists what you can ask for
+// and the exact shape of each request and reply. Code is generated from it.
+syntax = "proto3";
+
+package hello.v1;
+
+option go_package = "github.com/akshitkalakonda99-svg/kosh/gen/hello/v1;hellov1";
+
+// Greeter is a service: a named group of remote functions.
+service Greeter {
+  // SayHello is one remote function. The client sends a name, the server replies with a greeting.
+  rpc SayHello(SayHelloRequest) returns (SayHelloResponse);
+}
+
+message SayHelloRequest {
+  string name = 1; // the number 1 is a field id used on the wire; never reuse or change it
+}
+
+message SayHelloResponse {
+  string greeting = 1;
+}
