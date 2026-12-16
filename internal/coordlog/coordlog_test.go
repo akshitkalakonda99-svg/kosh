@@ -1,6 +1,7 @@
 package coordlog
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"testing"
