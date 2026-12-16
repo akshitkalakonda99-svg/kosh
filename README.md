@@ -47,3 +47,31 @@ Money is `int64` paise, never float. Every write carries an idempotency key. Nev
 - Recovery: `Coordinator.Recover()` aborts transactions with no decision and re-sends decisions that were never acknowledged.
 - `Coordinator.CheckGlobal()` checks, at a consistent cut and with transactions in flight: per-shard invariants, balances + held + in-transit == minted, and that held/in-transit money is explained by unfinished transactions.
 - The shard state machine is still deterministic (no clocks, I/O or goroutines), ready to be wrapped in Raft on Day 3.
+
+## Running Kosh as separate processes (Day 4)
+
+Each shard is three `shardd` replicas and the coordinator is three `coordd`
+replicas, all talking Raft over TCP and gRPC. The coordinator's 2PC decision
+log is replicated: only the Raft leader runs the coordinator, and a new
+leader rebuilds its state from the log and finishes whatever the old one left
+half-done (no decision logged means abort, a logged decision is re-sent).
+
+```bash
+go build -o bin/ ./cmd/shardd ./cmd/coordd
+bin/shardd -id n0 -dir data/s0-n0 -raft-bind :7000 -grpc-bind :8000 \
+  -raft-peers n0=127.0.0.1:7000,n1=127.0.0.1:7001,n2=127.0.0.1:7002   # likewise n1, n2
+bin/coordd -id c0 -dir data/c0 -raft-bind :7100 -grpc-bind :8100 \
+  -raft-peers c0=127.0.0.1:7100,c1=127.0.0.1:7101,c2=127.0.0.1:7102 \
+  -shard n0=127.0.0.1:8000,n1=127.0.0.1:8001,n2=127.0.0.1:8002 \
+  -shard ...                                                           # one -shard per shard
+```
+
+Clients use `rpc.NewCoordClient`, which finds the leader and retries with the
+same idempotency key. A transfer error always means "outcome unknown, retry".
+
+Process-level tests live in `e2e/` (they build the binaries and start real
+processes; `go test -short ./...` skips them). They SIGKILL nodes, kill the
+coordinator at every 2PC step, cut raft and coordinator-to-shard links through
+TCP proxies, restart the whole cluster, and run a randomized fault storm,
+then check that every balance matches the recorded outcomes and the global
+invariant holds.

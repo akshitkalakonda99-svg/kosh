@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/akshitkalakonda99-svg/kosh/internal/ledger"
 )
@@ -123,11 +124,24 @@ func (c *Coordinator) record(e Entry) error {
 			v.Begin, v.hasBegin = e, true
 		}
 	case PhaseDecision:
-		v.Decided, v.Commit, v.Code = true, e.Commit, e.Code
+		// First decision wins, same as in a replicated log.
+		if !v.Decided {
+			v.Decided, v.Commit, v.Code = true, e.Commit, e.Code
+		}
 	case PhaseDone:
 		v.Done = true
 	}
+	v.touched = time.Now()
 	return nil
+}
+
+// touch marks a transaction as being worked on right now.
+func (c *Coordinator) touch(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v := c.view[id]; v != nil {
+		v.touched = time.Now()
+	}
 }
 
 func (c *Coordinator) lookup(id string) (txView, bool) {
@@ -158,6 +172,7 @@ func (c *Coordinator) Transfer(key, from, to string, amount int64) (Outcome, err
 	l := c.txLock(key)
 	l.Lock()
 	defer l.Unlock()
+	c.touch(key)
 
 	begin := Entry{TxID: key, Phase: PhaseBegin, From: from, To: to, Amount: amount}
 	if v, ok := c.lookup(key); ok && v.hasBegin {
@@ -275,6 +290,40 @@ func (c *Coordinator) recoverOne(id string) error {
 	l := c.txLock(id)
 	l.Lock()
 	defer l.Unlock()
+	return c.recoverLocked(id)
+}
+
+// RecoverIdle is Recover for a running coordinator: it only touches
+// transactions that made no progress for at least idle and that no live
+// Transfer call is working on. This is how a transaction abandoned by its
+// client (or stranded by a shard outage) still gets resolved.
+func (c *Coordinator) RecoverIdle(idle time.Duration) (n int, err error) {
+	c.mu.Lock()
+	var ids []string
+	now := time.Now()
+	for id, v := range c.view {
+		if v.hasBegin && !v.Done && now.Sub(v.touched) >= idle {
+			ids = append(ids, id)
+		}
+	}
+	c.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		l := c.txLock(id)
+		if !l.TryLock() {
+			continue
+		}
+		err := c.recoverLocked(id)
+		l.Unlock()
+		if err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+func (c *Coordinator) recoverLocked(id string) error {
 	v, _ := c.lookup(id)
 	if v.Done {
 		return nil
