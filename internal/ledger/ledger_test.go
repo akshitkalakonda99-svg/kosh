@@ -242,3 +242,116 @@ func TestConcurrentTransfersConserveMoney(t *testing.T) {
 		t.Fatalf("total %d", rep.Total)
 	}
 }
+
+// ---- Day 2: two-phase-commit participant ----
+
+func twoPCSetup(t *testing.T) *State {
+	s := New()
+	mustOK(t, s.Apply(Command{Key: "c1", Op: OpCreateAccount, From: "a"}))
+	mustOK(t, s.Apply(Command{Key: "d1", Op: OpDeposit, From: "a", Amount: 1_000}))
+	return s
+}
+
+func TestPrepareDebitHoldsFundsAndAbortRefunds(t *testing.T) {
+	s := twoPCSetup(t)
+	mustOK(t, s.Apply(Command{Key: "p", Op: OpPrepareDebit, TxID: "t", From: "a", Amount: 400}))
+	if b, _ := s.Balance("a"); b != 600 {
+		t.Fatalf("held funds still spendable: %d", b)
+	}
+	// Held funds can't be spent twice.
+	if r := s.Apply(Command{Key: "x", Op: OpTransfer, From: "a", To: "a2", Amount: 700}); r.Code == CodeOK {
+		t.Fatal("spent held funds")
+	}
+	rep, err := s.CheckInvariants()
+	if err != nil || rep.Held != 400 || rep.Pending != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	mustOK(t, s.Apply(Command{Key: "ab", Op: OpAbort, TxID: "t"}))
+	if b, _ := s.Balance("a"); b != 1_000 {
+		t.Fatalf("not refunded: %d", b)
+	}
+	if _, err := s.CheckInvariants(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitAfterAbortAndAbortAfterCommitRefused(t *testing.T) {
+	s := twoPCSetup(t)
+	mustOK(t, s.Apply(Command{Key: "p1", Op: OpPrepareDebit, TxID: "t1", From: "a", Amount: 100}))
+	mustOK(t, s.Apply(Command{Key: "a1", Op: OpAbort, TxID: "t1"}))
+	if r := s.Apply(Command{Key: "c1x", Op: OpCommit, TxID: "t1"}); r.Code != CodeTxAborted {
+		t.Fatalf("commit after abort: %s", r.Code)
+	}
+	mustOK(t, s.Apply(Command{Key: "p2", Op: OpPrepareDebit, TxID: "t2", From: "a", Amount: 100}))
+	mustOK(t, s.Apply(Command{Key: "c2", Op: OpCommit, TxID: "t2"}))
+	if r := s.Apply(Command{Key: "a2", Op: OpAbort, TxID: "t2"}); r.Code != CodeTxCommitted {
+		t.Fatalf("abort after commit: %s", r.Code)
+	}
+	if r := s.Apply(Command{Key: "c3", Op: OpCommit, TxID: "never"}); r.Code != CodeNoTx {
+		t.Fatalf("commit unknown: %s", r.Code)
+	}
+}
+
+func TestTwoPCSnapshotRestoreMidTransaction(t *testing.T) {
+	s := twoPCSetup(t)
+	mustOK(t, s.Apply(Command{Key: "p", Op: OpPrepareDebit, TxID: "t", From: "a", Amount: 250}))
+	mustOK(t, s.Apply(Command{Key: "q", Op: OpPrepareCredit, TxID: "u", From: "a", Amount: 10}))
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2, _ := r.Snapshot()
+	if !bytes.Equal(snap, snap2) {
+		t.Fatal("snapshot not stable across restore")
+	}
+	// The restored shard can finish both transactions and replays stay idempotent.
+	mustOK(t, r.Apply(Command{Key: "cm", Op: OpCommit, TxID: "t"}))
+	mustOK(t, r.Apply(Command{Key: "cm2", Op: OpCommit, TxID: "u"}))
+	if again := r.Apply(Command{Key: "cm", Op: OpCommit, TxID: "t"}); !again.Replayed {
+		t.Fatal("replay not served from key table")
+	}
+	rep, err := r.CheckInvariants()
+	if err != nil || rep.Out != 250 || rep.In != 10 || rep.Held != 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+}
+
+func TestTwoPCDeterminism(t *testing.T) {
+	cmds := []Command{
+		{Key: "c", Op: OpCreateAccount, From: "a"},
+		{Key: "d", Op: OpDeposit, From: "a", Amount: 900},
+		{Key: "p1", Op: OpPrepareDebit, TxID: "t1", From: "a", Amount: 300},
+		{Key: "p2", Op: OpPrepareDebit, TxID: "t2", From: "a", Amount: 300},
+		{Key: "a2", Op: OpAbort, TxID: "t2"},
+		{Key: "p2b", Op: OpPrepareDebit, TxID: "t2", From: "a", Amount: 300}, // refused: aborted
+		{Key: "c1", Op: OpCommit, TxID: "t1"},
+		{Key: "p3", Op: OpPrepareCredit, TxID: "t3", From: "a", Amount: 5},
+	}
+	var snaps [][]byte
+	for i := 0; i < 3; i++ {
+		s := New()
+		for _, c := range cmds {
+			s.Apply(c)
+		}
+		b, _ := s.Snapshot()
+		snaps = append(snaps, b)
+	}
+	if !bytes.Equal(snaps[0], snaps[1]) || !bytes.Equal(snaps[1], snaps[2]) {
+		t.Fatal("same commands produced different states")
+	}
+}
+
+func TestCreditPrepareOverflowAndMissingAccount(t *testing.T) {
+	s := twoPCSetup(t)
+	if r := s.Apply(Command{Key: "p", Op: OpPrepareCredit, TxID: "t", From: "ghost", Amount: 1}); r.Code != CodeNotFound {
+		t.Fatalf("%s", r.Code)
+	}
+	mustOK(t, s.Apply(Command{Key: "q1", Op: OpPrepareCredit, TxID: "t1", From: "a", Amount: math.MaxInt64 - 1_000}))
+	if r := s.Apply(Command{Key: "q2", Op: OpPrepareCredit, TxID: "t2", From: "a", Amount: 1}); r.Code != CodeOverflow {
+		t.Fatalf("overflow not caught: %s", r.Code)
+	}
+}

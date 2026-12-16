@@ -20,6 +20,11 @@ const (
 	OpCreateAccount Op = iota + 1
 	OpDeposit          // mints money: the only way total money grows
 	OpTransfer
+	// Two-phase-commit participant ops (see twopc.go).
+	OpPrepareDebit
+	OpPrepareCredit
+	OpCommit
+	OpAbort
 )
 
 // Command is one write. It is JSON-serialisable so it can live in a Raft log.
@@ -29,6 +34,7 @@ type Command struct {
 	From   string `json:"from,omitempty"` // account for create/deposit, source for transfer
 	To     string `json:"to,omitempty"`
 	Amount int64  `json:"amount,omitempty"` // paise
+	TxID   string `json:"tx,omitempty"`     // cross-shard transaction id (2PC ops only)
 }
 
 type Code uint8
@@ -41,6 +47,10 @@ const (
 	CodeInsufficient
 	CodeKeyReuse // same key, different request
 	CodeOverflow
+	CodeNoTx        // commit for a transaction this shard never prepared
+	CodeTxAborted   // transaction was aborted (prepare or commit refused)
+	CodeTxCommitted // abort refused: transaction already committed
+	CodeTxMismatch  // same txid reused with different parameters
 )
 
 func (c Code) String() string {
@@ -59,6 +69,14 @@ func (c Code) String() string {
 		return "IDEMPOTENCY_KEY_REUSED"
 	case CodeOverflow:
 		return "OVERFLOW"
+	case CodeNoTx:
+		return "NO_SUCH_TX"
+	case CodeTxAborted:
+		return "TX_ABORTED"
+	case CodeTxCommitted:
+		return "TX_COMMITTED"
+	case CodeTxMismatch:
+		return "TX_MISMATCH"
 	}
 	return fmt.Sprintf("CODE(%d)", uint8(c))
 }
@@ -83,10 +101,23 @@ type State struct {
 	balances map[string]int64
 	minted   int64 // total ever deposited; the conserved quantity
 	seen     map[string]record
+
+	// 2PC bookkeeping (twopc.go). out/in count money that left/arrived via
+	// committed cross-shard transfers. Money held for a prepared debit is
+	// not in balances but is still counted by the invariant.
+	txs       map[string]txRecord
+	held      int64            // sum of prepared-debit amounts
+	pendingIn map[string]int64 // account -> sum of prepared-credit amounts
+	out, in   int64
 }
 
 func New() *State {
-	return &State{balances: map[string]int64{}, seen: map[string]record{}}
+	return &State{
+		balances:  map[string]int64{},
+		seen:      map[string]record{},
+		txs:       map[string]txRecord{},
+		pendingIn: map[string]int64{},
+	}
 }
 
 // Apply executes a command exactly once per idempotency key.
@@ -153,7 +184,7 @@ func (s *State) exec(c Command) Result {
 		s.balances[c.To] = to + c.Amount
 		return Result{Code: CodeOK, Balance: from - c.Amount, ToBalance: to + c.Amount}
 	}
-	return Result{Code: CodeInvalid}
+	return s.execTx(c)
 }
 
 // Balance is a read; it does not go through Apply.
@@ -164,9 +195,12 @@ func (s *State) Balance(id string) (int64, bool) {
 
 // Report is what the invariant checker found.
 type Report struct {
-	Total    int64
+	Total    int64 // sum of account balances
 	Minted   int64
 	Accounts int64
+	Held     int64 // money reserved by prepared cross-shard debits
+	Out, In  int64 // committed cross-shard debits / credits on this shard
+	Pending  int   // prepared-but-undecided transactions
 }
 
 // CheckInvariants verifies: no negative balance, and the sum of all balances
@@ -182,22 +216,32 @@ func (s *State) CheckInvariants() (Report, error) {
 		}
 		total += b
 	}
-	rep := Report{Total: total, Minted: s.minted, Accounts: int64(len(s.balances))}
-	if total != s.minted {
-		return rep, fmt.Errorf("money not conserved: balances sum to %d but %d was minted", total, s.minted)
+	rep := Report{Total: total, Minted: s.minted, Accounts: int64(len(s.balances)),
+		Held: s.held, Out: s.out, In: s.in, Pending: s.pendingCount()}
+	if err := s.checkTxBookkeeping(); err != nil {
+		return rep, err
+	}
+	// Local conservation: balances + held == minted - out + in. With no
+	// cross-shard activity this is exactly balances == minted.
+	if total+s.held != s.minted-s.out+s.in {
+		return rep, fmt.Errorf("money not conserved: balances %d + held %d != minted %d - out %d + in %d",
+			total, s.held, s.minted, s.out, s.in)
 	}
 	return rep, nil
 }
 
 type snapshot struct {
-	Balances map[string]int64  `json:"balances"`
-	Minted   int64             `json:"minted"`
-	Seen     map[string]record `json:"seen"`
+	Balances map[string]int64    `json:"balances"`
+	Minted   int64               `json:"minted"`
+	Seen     map[string]record   `json:"seen"`
+	Txs      map[string]txRecord `json:"txs,omitempty"`
+	Out      int64               `json:"out,omitempty"`
+	In       int64               `json:"in,omitempty"`
 }
 
 // Snapshot serialises the state deterministically (encoding/json sorts map keys).
 func (s *State) Snapshot() ([]byte, error) {
-	return json.Marshal(snapshot{s.balances, s.minted, s.seen})
+	return json.Marshal(snapshot{Balances: s.balances, Minted: s.minted, Seen: s.seen, Txs: s.txs, Out: s.out, In: s.in})
 }
 
 // Restore replaces the state from a Snapshot.
@@ -214,6 +258,11 @@ func Restore(b []byte) (*State, error) {
 		st.seen = sn.Seen
 	}
 	st.minted = sn.Minted
+	st.out, st.in = sn.Out, sn.In
+	if sn.Txs != nil {
+		st.txs = sn.Txs
+	}
+	st.rebuildTxIndexes()
 	if _, err := st.CheckInvariants(); err != nil {
 		return nil, fmt.Errorf("restored snapshot violates invariants: %w", err)
 	}
