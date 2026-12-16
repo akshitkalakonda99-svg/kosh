@@ -38,3 +38,12 @@ make proto
 ## Project rules
 
 Money is `int64` paise, never float. Every write carries an idempotency key. Never edit a test just to make it pass. Always run `go test -race`.
+
+## Day 2: sharding and cross-shard transfers
+
+- `internal/shard`: `Router` (fnv hash of account id → shard), `Coordinator` (routes writes, runs 2PC), `DecisionLog` (durable, fsynced JSON lines).
+- Cross-shard transfer: log BEGIN → `PrepareDebit` (funds move to *held*) + `PrepareCredit` → log DECISION → `Commit`/`Abort` on both shards (debit first) → log DONE. Same-shard transfers stay a single ledger command.
+- Every phase is a ledger command with its own idempotency key, so retries are safe. An abort that arrives before a prepare leaves a tombstone, so a delayed prepare cannot reserve funds afterwards.
+- Recovery: `Coordinator.Recover()` aborts transactions with no decision and re-sends decisions that were never acknowledged.
+- `Coordinator.CheckGlobal()` checks, at a consistent cut and with transactions in flight: per-shard invariants, balances + held + in-transit == minted, and that held/in-transit money is explained by unfinished transactions.
+- The shard state machine is still deterministic (no clocks, I/O or goroutines), ready to be wrapped in Raft on Day 3.
