@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/akshitkalakonda99-svg/kosh/internal/ledger"
 )
@@ -119,6 +120,7 @@ type txView struct {
 	Code     ledger.Code
 	Done     bool
 	hasBegin bool
+	touched  time.Time // coordinator-local: last time this tx made progress (not replicated)
 }
 
 func fold(es []Entry) (map[string]*txView, error) {
