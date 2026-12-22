@@ -2,7 +2,7 @@
 // runs random transfers between them from many workers, reports throughput and
 // latency, and then verifies that not a single paisa was created or lost.
 //
-//	koshbench -coord c0=...,c1=...,c2=... -workers 16 -duration 30s
+//	koshbench -coord n0=...,n1=...,n2=... -workers 16 -duration 30s
 package main
 
 import (
@@ -26,7 +26,7 @@ import (
 const opening = 1_000_000 // paise in every benchmark account
 
 func main() {
-	coord := flag.String("coord", "c0=localhost:8100,c1=localhost:8101,c2=localhost:8102", "coordinator replicas as id=host:port,...")
+	coord := flag.String("coord", "n0=localhost:8100,n1=localhost:8101,n2=localhost:8102", "coordinator replicas as id=host:port,...")
 	workers := flag.Int("workers", 16, "concurrent clients")
 	accounts := flag.Int("accounts", 100, "accounts to spread transfers over")
 	duration := flag.Duration("duration", 15*time.Second, "how long to generate load")

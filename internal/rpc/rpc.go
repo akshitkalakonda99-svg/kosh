@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func dial(addr string) (*grpc.ClientConn, error) {
 
 var leaderRe = regexp.MustCompile(`leader=(\S*)`)
 
-// notLeader turns a replica error into the gRPC status clients understand.
+// fail turns a replica error into the gRPC status clients understand.
 func fail(err error) error {
 	var nl replica.ErrNotLeader
 	if errors.As(err, &nl) {
@@ -143,16 +144,14 @@ func (rs *replicaSet) call(ctx context.Context, method string, req, resp any, pe
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			return lastErr
 		}
-		if h := leaderHint(err); h != "" {
-			for i, o := range rs.ids {
-				if o == h {
-					idx = i
-				}
-			}
-		} else {
-			idx++
+		// Jump straight to the hinted leader. Without a usable hint (none, an
+		// id we do not know, or the node we just asked) try the next member.
+		next := slices.Index(rs.ids, leaderHint(err))
+		if next < 0 || next == idx%len(rs.ids) {
+			next = idx + 1
 			time.Sleep(20 * time.Millisecond)
 		}
+		idx = next
 	}
 }
 

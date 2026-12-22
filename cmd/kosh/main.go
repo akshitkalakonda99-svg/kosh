@@ -1,6 +1,6 @@
 // kosh: command-line client for a running cluster.
 //
-//	kosh -coord c0=localhost:8100,c1=localhost:8101,c2=localhost:8102 <command>
+//	kosh -coord n0=localhost:8100,n1=localhost:8101,n2=localhost:8102 <command>
 //
 //	create   <account>
 //	deposit  <account> <paise>
@@ -49,7 +49,7 @@ var arity = map[string]int{"create": 1, "deposit": 2, "transfer": 3, "balance": 
 func run(argv []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kosh", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	coord := fs.String("coord", "c0=localhost:8100,c1=localhost:8101,c2=localhost:8102", "coordinator replicas as id=host:port,...")
+	coord := fs.String("coord", "n0=localhost:8100,n1=localhost:8101,n2=localhost:8102", "coordinator replicas as id=host:port,...")
 	key := fs.String("key", "", "idempotency key for a write (default: random)")
 	timeout := fs.Duration("timeout", 10*time.Second, "give up after this long")
 	if err := fs.Parse(argv); err != nil {
