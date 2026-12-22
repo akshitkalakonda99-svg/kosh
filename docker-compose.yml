@@ -1,0 +1,118 @@
+# A whole Kosh cluster on one machine: 2 shards x 3 replicas, plus 3
+# coordinator replicas. Every node is its own container with its own volume.
+#
+#   docker compose up -d --build --wait
+#   docker compose run --rm cli status
+#
+# Plain-text gRPC and no authentication: for local use only.
+
+x-node: &node
+  image: kosh:local
+  pull_policy: never # built locally by the "image" service
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9000/readyz"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  # Builds the image that every other service reuses.
+  image:
+    build:
+      context: .
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.26-alpine}
+        RUN_IMAGE: ${RUN_IMAGE:-alpine:3.22}
+    image: kosh:local
+    command: ["true"]
+
+  s0n0:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n0, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s0n0:7000,n1=s0n1:7000,n2=s0n2:7000"]
+    volumes: ["s0n0:/data"]
+
+  s0n1:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n1, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s0n0:7000,n1=s0n1:7000,n2=s0n2:7000"]
+    volumes: ["s0n1:/data"]
+
+  s0n2:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n2, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s0n0:7000,n1=s0n1:7000,n2=s0n2:7000"]
+    volumes: ["s0n2:/data"]
+
+  s1n0:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n0, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s1n0:7000,n1=s1n1:7000,n2=s1n2:7000"]
+    volumes: ["s1n0:/data"]
+
+  s1n1:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n1, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s1n0:7000,n1=s1n1:7000,n2=s1n2:7000"]
+    volumes: ["s1n1:/data"]
+
+  s1n2:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [shardd, -id, n2, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=s1n0:7000,n1=s1n1:7000,n2=s1n2:7000"]
+    volumes: ["s1n2:/data"]
+
+  c0:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [coordd, -id, n0, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=c0:7100,n1=c1:7100,n2=c2:7100",
+      -shard, "n0=s0n0:8000,n1=s0n1:8000,n2=s0n2:8000",
+      -shard, "n0=s1n0:8000,n1=s1n1:8000,n2=s1n2:8000"]
+    ports: ["127.0.0.1:8100:8100", "127.0.0.1:9100:9000"]
+    volumes: ["c0:/data"]
+
+  c1:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [coordd, -id, n1, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=c0:7100,n1=c1:7100,n2=c2:7100",
+      -shard, "n0=s0n0:8000,n1=s0n1:8000,n2=s0n2:8000",
+      -shard, "n0=s1n0:8000,n1=s1n1:8000,n2=s1n2:8000"]
+    ports: ["127.0.0.1:8101:8100", "127.0.0.1:9101:9000"]
+    volumes: ["c1:/data"]
+
+  c2:
+    <<: *node
+    depends_on: {image: {condition: service_completed_successfully}}
+    command: [coordd, -id, n2, -dir, /data, -http-bind, ":9000",
+      -raft-peers, "n0=c0:7100,n1=c1:7100,n2=c2:7100",
+      -shard, "n0=s0n0:8000,n1=s0n1:8000,n2=s0n2:8000",
+      -shard, "n0=s1n0:8000,n1=s1n1:8000,n2=s1n2:8000"]
+    ports: ["127.0.0.1:8102:8100", "127.0.0.1:9102:9000"]
+    volumes: ["c2:/data"]
+
+  cli:
+    image: kosh:local
+    pull_policy: never
+    profiles: [tools]
+    depends_on: {image: {condition: service_completed_successfully}}
+    entrypoint: [kosh, -coord, "n0=c0:8100,n1=c1:8100,n2=c2:8100"]
+
+volumes:
+  s0n0:
+  s0n1:
+  s0n2:
+  s1n0:
+  s1n1:
+  s1n2:
+  c0:
+  c1:
+  c2:

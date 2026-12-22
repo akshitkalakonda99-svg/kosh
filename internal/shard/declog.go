@@ -71,7 +71,29 @@ func OpenFileLog(path string) (*FileLog, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := endTornLine(f); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return &FileLog{path: path, f: f}, nil
+}
+
+// endTornLine terminates a half-written last line left by a crash, so that the
+// next append starts on a line of its own.
+func endTornLine(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	_, err = f.Write([]byte{'\n'}) // O_APPEND: always written at the end
+	return err
 }
 
 func (l *FileLog) Append(e Entry) error {

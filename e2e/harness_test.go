@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 		}
 		return nil
 	}
-	for _, name := range []string{"shardd", "coordd"} {
+	for _, name := range []string{"shardd", "coordd", "kosh", "koshbench"} {
 		// Race-instrumented binaries, so a data race inside a node fails the run.
 		if err := build(true, name); err != nil {
 			fmt.Fprintln(os.Stderr, "race build failed, falling back:", err)
@@ -224,6 +224,7 @@ type cluster struct {
 	coords   [nReplicas]*proc
 
 	coordGRPC [nReplicas]string // direct gRPC addresses of the coordinators
+	coordHTTP [nReplicas]string // their health and metrics endpoints
 	// raft links: raftLinks[group][from][to], group 0..nShards-1 shards, nShards = coordinators
 	raftLinks [nShards + 1][nReplicas][nReplicas]*proxy
 	// shardLinks[coord][shard][replica]: coordinator -> shard replica gRPC
@@ -233,13 +234,25 @@ type cluster struct {
 	router shard.Router
 }
 
+// nextPort walks a range below the OS's ephemeral ports (32768 and up on
+// Linux). A port from ":0" could be grabbed by any outgoing connection in the
+// window between choosing it and the node binding it, or while the node is
+// down waiting to be restarted.
+var nextPort = 20000 + os.Getpid()%5000
+
 func freeAddr(t *testing.T) string {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for ; nextPort < 32000; nextPort++ {
+		addr := fmt.Sprintf("127.0.0.1:%d", nextPort)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		ln.Close()
+		nextPort++
+		return addr
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -259,6 +272,7 @@ func newCluster(t *testing.T) *cluster {
 	}
 	for r := 0; r < nReplicas; r++ {
 		coordRaft[r], c.coordGRPC[r] = freeAddr(t), freeAddr(t)
+		c.coordHTTP[r] = freeAddr(t)
 	}
 	ids := []string{"n0", "n1", "n2"}
 	peers := func(addrs [nReplicas]string) string {
@@ -299,6 +313,7 @@ func newCluster(t *testing.T) *cluster {
 			"-raft-bind", coordRaft[r], "-grpc-bind", c.coordGRPC[r],
 			"-raft-peers", peers(coordRaft), "-raft-dial", dial(nShards, r, coordRaft),
 			"-sweep-idle", "2s", "-crash-dir", c.crashDir,
+			"-http-bind", c.coordHTTP[r],
 		}
 		for s := 0; s < nShards; s++ {
 			var sp []string

@@ -13,6 +13,9 @@ import (
 	"os/signal"
 	"syscall"
 
+	"google.golang.org/grpc"
+
+	"github.com/akshitkalakonda99-svg/kosh/internal/obs"
 	"github.com/akshitkalakonda99-svg/kosh/internal/raftshard"
 	"github.com/akshitkalakonda99-svg/kosh/internal/replica"
 	"github.com/akshitkalakonda99-svg/kosh/internal/rpc"
@@ -26,6 +29,7 @@ func main() {
 	peers := flag.String("raft-peers", "", "id=host:port for every replica, including this one")
 	dial := flag.String("raft-dial", "", "optional id=host:port overrides for dialing peers (fault-injection proxies)")
 	snap := flag.Uint64("snapshot-threshold", 0, "log entries between snapshots (0 = raft default)")
+	httpBind := flag.String("http-bind", "", "address for /healthz, /readyz and /metrics (empty = off)")
 	flag.Parse()
 
 	pm, _, err := replica.ParsePeers(*peers)
@@ -55,8 +59,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
-	g := rpc.NewServer()
+	metrics := obs.NewMetrics()
+	g := rpc.NewServer(grpc.UnaryInterceptor(metrics.Intercept))
 	(&rpc.ShardServer{Node: node, FSM: f}).Register(g)
+	if *httpBind != "" {
+		obs.Serve(*httpBind, metrics, node.LeaderID, map[string]func() float64{
+			"kosh_raft_is_leader":     func() float64 { return obs.Bool(node.IsLeader()) },
+			"kosh_raft_applied_index": func() float64 { return float64(node.R.AppliedIndex()) },
+			"kosh_raft_last_index":    func() float64 { return float64(node.R.LastIndex()) },
+		})
+	}
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

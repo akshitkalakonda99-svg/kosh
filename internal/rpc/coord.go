@@ -151,6 +151,9 @@ func (s *CoordServer) activate(term uint64) {
 	s.active.Store(&activeCoord{c: c, term: term})
 }
 
+// Active reports whether this replica is the one running the coordinator.
+func (s *CoordServer) Active() bool { return s.active.Load() != nil }
+
 func (s *CoordServer) coord() (*shard.Coordinator, error) {
 	if a := s.active.Load(); a != nil {
 		return a.c, nil
@@ -159,6 +162,9 @@ func (s *CoordServer) coord() (*shard.Coordinator, error) {
 }
 
 func (s *CoordServer) transfer(_ context.Context, r *TransferReq) (*TransferResp, error) {
+	if err := validTransfer(r); err != nil {
+		return nil, err
+	}
 	c, err := s.coord()
 	if err != nil {
 		return nil, err
@@ -171,6 +177,9 @@ func (s *CoordServer) transfer(_ context.Context, r *TransferReq) (*TransferResp
 }
 
 func (s *CoordServer) create(_ context.Context, r *AccountReq) (*ledger.Result, error) {
+	if err := validWrite(r.Key, r.Account); err != nil {
+		return nil, err
+	}
 	c, err := s.coord()
 	if err != nil {
 		return nil, err
@@ -183,6 +192,9 @@ func (s *CoordServer) create(_ context.Context, r *AccountReq) (*ledger.Result, 
 }
 
 func (s *CoordServer) deposit(_ context.Context, r *AccountReq) (*ledger.Result, error) {
+	if err := validDeposit(r); err != nil {
+		return nil, err
+	}
 	c, err := s.coord()
 	if err != nil {
 		return nil, err
@@ -195,6 +207,9 @@ func (s *CoordServer) deposit(_ context.Context, r *AccountReq) (*ledger.Result,
 }
 
 func (s *CoordServer) balance(_ context.Context, r *BalanceReq) (*BalanceResp, error) {
+	if err := validID("account", r.Account); err != nil {
+		return nil, err
+	}
 	c, err := s.coord()
 	if err != nil {
 		return nil, err
