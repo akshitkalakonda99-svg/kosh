@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 		}
 		return nil
 	}
-	for _, name := range []string{"shardd", "coordd", "kosh"} {
+	for _, name := range []string{"shardd", "coordd", "kosh", "koshbench"} {
 		// Race-instrumented binaries, so a data race inside a node fails the run.
 		if err := build(true, name); err != nil {
 			fmt.Fprintln(os.Stderr, "race build failed, falling back:", err)

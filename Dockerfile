@@ -9,7 +9,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/shardd ./cmd/coordd ./cmd/kosh
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/shardd ./cmd/coordd ./cmd/kosh ./cmd/koshbench
 
 FROM ${RUN_IMAGE}
 RUN adduser -D -u 10001 kosh && mkdir /data && chown kosh /data
