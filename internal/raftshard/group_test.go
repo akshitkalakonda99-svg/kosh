@@ -266,6 +266,9 @@ func TestChaosLeaderKillsDuringConcurrentTransfers(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for _, x := range plan[w] {
+				// Pace the load so it outlasts several kills: on a fast
+				// machine the whole plan can otherwise finish in about 1s.
+				time.Sleep(20 * time.Millisecond)
 				for attempt := 0; ; attempt++ {
 					out, err := c.Transfer(x.key, x.from, x.to, x.amt)
 					if err == nil {
