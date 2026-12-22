@@ -259,8 +259,9 @@ func TestPrepareDebitHoldsFundsAndAbortRefunds(t *testing.T) {
 		t.Fatalf("held funds still spendable: %d", b)
 	}
 	// Held funds can't be spent twice.
-	if r := s.Apply(Command{Key: "x", Op: OpTransfer, From: "a", To: "a2", Amount: 700}); r.Code == CodeOK {
-		t.Fatal("spent held funds")
+	mustOK(t, s.Apply(Command{Key: "c2", Op: OpCreateAccount, From: "a2"}))
+	if r := s.Apply(Command{Key: "x", Op: OpTransfer, From: "a", To: "a2", Amount: 700}); r.Code != CodeInsufficient {
+		t.Fatalf("spent held funds: %s", r.Code)
 	}
 	rep, err := s.CheckInvariants()
 	if err != nil || rep.Held != 400 || rep.Pending != 1 {
