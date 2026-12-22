@@ -19,7 +19,10 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+
 	"github.com/akshitkalakonda99-svg/kosh/internal/coordlog"
+	"github.com/akshitkalakonda99-svg/kosh/internal/obs"
 	"github.com/akshitkalakonda99-svg/kosh/internal/replica"
 	"github.com/akshitkalakonda99-svg/kosh/internal/rpc"
 	"github.com/akshitkalakonda99-svg/kosh/internal/shard"
@@ -39,6 +42,7 @@ func main() {
 	dial := flag.String("raft-dial", "", "optional id=host:port overrides for dialing peers (fault-injection proxies)")
 	sweep := flag.Duration("sweep-idle", 3*time.Second, "resolve transactions with no progress for this long")
 	crashDir := flag.String("crash-dir", "", "TEST ONLY: if a file <dir>/<step> exists when the coordinator reaches that step, delete it and die on the spot")
+	httpBind := flag.String("http-bind", "", "address for /healthz, /readyz and /metrics (empty = off)")
 	var shards multi
 	flag.Var(&shards, "shard", "gRPC replicas of one shard as id=host:port,... (repeat once per shard, in shard order)")
 	flag.Parse()
@@ -97,8 +101,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
-	g := rpc.NewServer()
+	metrics := obs.NewMetrics()
+	g := rpc.NewServer(grpc.UnaryInterceptor(metrics.Intercept))
 	cs.Register(g)
+	if *httpBind != "" {
+		obs.Serve(*httpBind, metrics, node.LeaderID, map[string]func() float64{
+			"kosh_raft_is_leader":     func() float64 { return obs.Bool(node.IsLeader()) },
+			"kosh_raft_applied_index": func() float64 { return float64(node.R.AppliedIndex()) },
+			"kosh_raft_last_index":    func() float64 { return float64(node.R.LastIndex()) },
+			"kosh_coordinator_active": func() float64 { return obs.Bool(cs.Active()) },
+		})
+	}
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

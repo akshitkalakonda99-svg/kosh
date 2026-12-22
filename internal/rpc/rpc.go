@@ -38,12 +38,18 @@ func init() { encoding.RegisterCodec(jsonCodec{}) }
 func method[Req, Resp any](name string, f func(context.Context, *Req) (*Resp, error)) grpc.MethodDesc {
 	return grpc.MethodDesc{
 		MethodName: name,
-		Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		Handler: func(srv any, ctx context.Context, dec func(any) error, intercept grpc.UnaryServerInterceptor) (any, error) {
 			var req Req
 			if err := dec(&req); err != nil {
 				return nil, status.Error(codes.InvalidArgument, err.Error())
 			}
-			return f(ctx, &req)
+			if intercept == nil {
+				return f(ctx, &req)
+			}
+			info := &grpc.UnaryServerInfo{Server: srv, FullMethod: name}
+			return intercept(ctx, &req, info, func(ctx context.Context, r any) (any, error) {
+				return f(ctx, r.(*Req))
+			})
 		},
 	}
 }
@@ -52,8 +58,9 @@ func register(s *grpc.Server, service string, ms ...grpc.MethodDesc) {
 	s.RegisterService(&grpc.ServiceDesc{ServiceName: service, HandlerType: (*any)(nil), Methods: ms}, struct{}{})
 }
 
-// NewServer returns a gRPC server that speaks the kosh codec.
-func NewServer() *grpc.Server { return grpc.NewServer() }
+// NewServer returns a gRPC server that speaks the kosh codec. Options (for
+// example a metrics interceptor) are passed straight to gRPC.
+func NewServer(opts ...grpc.ServerOption) *grpc.Server { return grpc.NewServer(opts...) }
 
 func dial(addr string) (*grpc.ClientConn, error) {
 	return grpc.NewClient(addr,
